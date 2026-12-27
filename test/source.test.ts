@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { resolveMachineCopy, rejectReason, suffixCandidates } from "../src/source.ts";
+import { resolveMachineCopy, rejectReason, suffixCandidates, isPublished } from "../src/source.ts";
 
 type Route = { status?: number; type?: string; body: string; vary?: string };
 // a fake origin: routes keyed "<accept-kind> <path>", where accept-kind is md
@@ -29,7 +29,7 @@ test("in-page region wins and costs zero requests", async () => {
   const { f, seen } = origin({});
   const c = await resolveMachineCopy(PAGE, { fetch: f, facts: { alternates: ["/x.md"], inPage: "key  value" } });
   expect(c.step).toBe("in-page");
-  expect(c.served).toBe(false); // on the page, not negotiable
+  expect(c.reader).toBe("nobody"); // on the page, not negotiable
   expect(seen).toEqual([]);
 });
 
@@ -37,7 +37,7 @@ test("a declared alternate is read before anything is guessed", async () => {
   const { f, seen } = origin({ "md /twins/odd-name.md": { type: "text/markdown", body: MD } });
   const c = await resolveMachineCopy(PAGE, { fetch: f, facts: { alternates: ["/twins/odd-name.md"], inPage: null } });
   expect(c.step).toBe("link-alternate");
-  expect(c.served).toBe(true);
+  expect(c.reader).toBe("follows-link");
   expect(c.url).toBe("https://example.test/twins/odd-name.md");
   expect(seen).toEqual(["md /twins/odd-name.md"]);
 });
@@ -82,7 +82,7 @@ test("the SPA fallback on /anything.md does not count", async () => {
   const { f } = origin({ "* /docs/page.md": { type: "text/html", body: "<!doctype html><div id=app>" } });
   const c = await resolveMachineCopy(PAGE, { fetch: f, facts: { alternates: [], inPage: null }, generate: () => "gen" });
   expect(c.step).toBe("generated");
-  expect(c.served).toBe(false);
+  expect(c.reader).toBe("nobody");
 });
 
 test("a dead declared alternate falls through to the next door", async () => {
@@ -163,4 +163,44 @@ test("a page with no http address skips straight to generation", async () => {
 
 test("rejectReason names the status before anything else", () => {
   expect(rejectReason(new Response("x", { status: 406 }), "x", PAGE)).toBe("HTTP 406");
+});
+
+// ---- who receives the copy, and the page's plain HTML ------------------------
+
+const NOTHING = { alternates: [], inPage: null };
+const page = { type: "text/html; charset=utf-8", body: "<!doctype html><p>as sent</p>", vary: "accept" };
+
+test("the reader is what an agent has to do to get the copy", async () => {
+  const twin = { type: "text/markdown", body: MD };
+  const readers = async (routes: Record<string, Route>, url = PAGE) =>
+    (await resolveMachineCopy(url, { fetch: origin(routes).f, facts: NOTHING })).reader;
+  expect(await readers({ "md /docs/page": twin })).toBe("asks-markdown");
+  expect(await readers({ "md /docs/page": { type: "text/html", body: "<!doctype html>cached" }, "md /docs/page busted": twin })).toBe("cache-decides");
+  expect(await readers({ "md /docs/page.md": twin })).toBe("guesses-url");
+  expect(await readers({ "md /docs/page.md": twin }, `${PAGE}.md`)).toBe("any-fetch");
+});
+
+test("with no Markdown anywhere, the copy is the page's HTML as an agent is sent it", async () => {
+  const inits: RequestInit[] = [];
+  const { f, seen } = origin({ "* /docs/page": page });
+  const spy = ((u: string, init: RequestInit) => (inits.push(init), f(u, init))) as typeof fetch;
+  let generated = 0;
+  const c = await resolveMachineCopy(PAGE, { fetch: spy, facts: NOTHING, convert: (html, url) => `${url} ${html}`, generate: () => (generated++, "gen") });
+  expect(c.step).toBe("plain-html");
+  expect(c.reader).toBe("any-fetch");
+  expect(c.text).toBe(`${PAGE} <!doctype html><p>as sent</p>`);
+  expect(isPublished(c)).toBe(false); // every agent gets it, and it is still no Markdown copy
+  expect(generated).toBe(0);
+  expect(seen).toEqual(["md /docs/page", "md /docs/page.md", "html /docs/page"]);
+  expect(inits.at(-1)!.credentials).toBe("omit"); // a visitor's session is not an agent's
+});
+
+test("plain HTML that cannot be had falls through to the live page, with the reason", async () => {
+  const last = async (route: Route, convert = (h: string) => h) => {
+    const c = await resolveMachineCopy(PAGE, { fetch: origin({ "html /docs/page": route }).f, facts: NOTHING, convert, generate: () => "gen" });
+    return [c.step, c.attempts.find((a) => a.step === "plain-html")!.reason];
+  };
+  expect(await last({ status: 401, body: "" })).toEqual(["generated", "HTTP 401"]);
+  expect(await last({ type: "application/pdf", body: "%PDF" })).toEqual(["generated", "answered application/pdf"]);
+  expect(await last(page, () => { throw new Error("refused"); })).toEqual(["generated", "could not convert: refused"]);
 });

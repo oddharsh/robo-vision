@@ -136,3 +136,19 @@ test("a scoped memory shares a store without sharing facts", () => {
   expect(b.pages(O, "seen")).toBeNull();
   expect(originMemory(store, { scope: "tenant-a" }).pages(O, "seen")).toEqual([{ url: `${O}/private/plan` }]);
 });
+
+test("a page's plain HTML reaches every agent and still leaves its section quiet", async () => {
+  const memory = originMemory();
+  const seen: string[] = [];
+  const f = (async (_: string, init: RequestInit) => {
+    seen.push(new Headers(init.headers).get("accept")!);
+    return new Response("<!doctype html>page", { headers: { "content-type": "text/html", vary: "accept" } });
+  }) as unknown as typeof fetch;
+  const opts = { fetch: f, facts: { alternates: [], inPage: null }, convert: () => "page" };
+  expect((await resolveRemembered(`${O}/quiet/a`, memory, opts)).step).toBe("plain-html");
+  expect(memory.servesNothing(`${O}/quiet/b`)).toBe(true);
+  seen.length = 0;
+  expect((await resolveRemembered(`${O}/quiet/b`, memory, opts)).step).toBe("plain-html");
+  expect(memory.servesNothing(`${O}/quiet/c`)).toBe(true); // reading b did not clear the mark
+  expect(seen).toEqual(["*/*"]); // and b cost one request, for its HTML
+});

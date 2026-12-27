@@ -9,7 +9,7 @@ const ORIGIN = "https://robo.test";
 let browser: Browser;
 
 const PAGE = `<!doctype html><html><head><title>lazy</title></head><body>
-<main><h1>Lazy</h1><p>Nothing published, so Machine has to generate.</p></main>
+<main><h1>Lazy</h1><p>Nothing published, so Machine reads the HTML.</p></main>
 <script type="module" src="/__robo-vision/robo-vision.js"></script></body></html>`;
 
 beforeAll(async () => {
@@ -109,7 +109,7 @@ test("clicking Machine fills the pane from the lazy view", async () => {
     wrap: getComputedStyle(document.querySelector("#robo-vision-pane pre")!).whiteSpace,
   }));
   expect(pane.heard).toEqual(["loading", "copy"]);
-  expect(pane.step).toBe("generated");
+  expect(pane.step).toBe("plain-html");
   expect(pane.text).toContain("# Lazy"); // the shown copy is the one drawn
   expect(pane.font).toContain("monospace"); // the pane's base styles arrived with the view
   expect(pane.wrap).toBe("pre-wrap");

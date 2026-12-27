@@ -9,7 +9,7 @@
 //
 // No DOM anywhere in this file: it runs in Node, Bun, a Worker and CI.
 
-import { surveyMachineCopies, type Attempt, type Door, type MachineCopy, type ResolveOptions } from "./source.ts";
+import { surveyMachineCopies, isPublished, type Attempt, type Door, type MachineCopy, type ResolveOptions } from "./source.ts";
 import { factsFromHtml } from "./facts-html.ts";
 import { isMarkdownUrl } from "./params.ts";
 
@@ -83,7 +83,7 @@ export async function checkPage(url: string, opts: CheckOptions = {}): Promise<R
   const facts = factsFromHtml(html, opts.machineRegion);
   if (kind === "page" && reached) doors = await surveyMachineCopies(finalUrl, { fetch: f, headers: opts.headers, cacheBust: opts.cacheBust, facts });
   const door = (step: string) => doors.find((d) => d.step === step);
-  const servedDoors = doors.filter((d) => d.copy?.served);
+  const servedDoors = doors.filter((d) => d.copy && isPublished(d.copy));
   const served = servedDoors[0]?.copy ?? null;
 
   if (reached && !served) {

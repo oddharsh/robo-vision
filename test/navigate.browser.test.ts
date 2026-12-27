@@ -23,7 +23,7 @@ const html = (title: string, body: string) => `<!doctype html><html><head><title
 const PAGES: Record<string, string> = {
   "/a": html("Page A", `<p>Start here. <a href="/b">to B</a> or <a href="/c">to C</a>.</p>`),
   "/b": html("Page B", `<p>B as HTML.</p>`),
-  "/c": html("Page C", `<p>C serves no Markdown, so it generates.</p>`),
+  "/c": html("Page C", `<p>C serves no Markdown, so its HTML is read.</p>`),
   "/d": html("Page D", `<p>D as HTML.</p>`),
   // a section that serves no Markdown anywhere
   "/n/a": html("Nothing A", `<p>No twin here. On to <a href="/n/b">N/B</a>.</p>`),
@@ -123,7 +123,7 @@ test("a page that serves nothing is loaded for real, still in machine view", asy
   await Promise.all([p.waitForURL(`${O}/c?robo-vision=machine`), p.click(`#robo-vision-pane a.mv__link[href="${O}/c"]`)]);
   await settle(p, "/c");
   const c = await pane(p);
-  expect(c.step).toBe("generated");
+  expect(c.step).toBe("plain-html");
   expect(c.text).toContain("C serves no Markdown");
   expect(log).toContain("doc /c?robo-vision=machine");
   await ctx.close();

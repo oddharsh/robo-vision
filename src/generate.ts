@@ -1,6 +1,11 @@
-// generate.ts: the last resort. Walk the LIVE DOM and write Markdown.
+// generate.ts: walk a DOM and write Markdown. Two callers, one walker.
 //
-// It runs in the browser, so it gets two things a build-time string converter
+// markdownFromHtml() reads the HTML a server sends, parsed and never run: what
+// an agent has when a site publishes no Markdown. That document has no layout,
+// so blocks are told by tag name, and text only CSS hides is kept, because the
+// agent was sent it too.
+//
+// generateMarkdown() on the LIVE DOM is the last resort. It runs in the browser, so it gets two things a build-time string converter
 // has to fake: a parsed tree (no tokenizer, no quoting traps), and computed
 // style. Both decide the output. "Is this visible" and "is this a block" are
 // answered by the engine rather than guessed from tag names, and the tree
@@ -32,6 +37,28 @@ export interface GenerateOptions {
   root?: Element;
   /** extra selectors to leave out (your toggle, your machine pane, chrome) */
   exclude?: string[];
+}
+
+// DOMParser takes a string only through a policy where a page enforces Trusted
+// Types. The document it makes runs no script and is never put on the page. A
+// site that names its allowed policies refuses this one, which throws here, and
+// the resolver moves on to the live DOM.
+type Policy = { createHTML(s: string): string };
+let policy: Policy | null = null;
+function parse(html: string): Document {
+  const tt = (globalThis as { trustedTypes?: { createPolicy(name: string, rules: Policy): Policy } }).trustedTypes;
+  if (tt) policy ??= tt.createPolicy("robo-vision", { createHTML: (s) => s });
+  return new DOMParser().parseFromString(policy ? policy.createHTML(html) : html, "text/html");
+}
+
+/** a page's HTML as Markdown, with none of its scripts run or styles applied */
+export function markdownFromHtml(html: string, url: string, opts: GenerateOptions = {}): string {
+  const doc = parse(html);
+  // a parsed document takes the address of the page that parsed it; links
+  // belong to the page it came from
+  const base = doc.querySelector("base[href]") ?? doc.head.appendChild(doc.createElement("base"));
+  base.setAttribute("href", new URL(base.getAttribute("href") ?? "", url).href);
+  return generateMarkdown(doc, opts);
 }
 
 export function generateMarkdown(doc: Document, opts: GenerateOptions = {}): string {
@@ -67,7 +94,8 @@ export function generateMarkdown(doc: Document, opts: GenerateOptions = {}): str
     const d = style(el)?.display ?? "";
     if (d === "contents" || el.tagName === "SLOT") return "contents";
     if (d === "table-cell") return "cell";
-    if (!d) return /^(P|DIV|SECTION|ARTICLE|MAIN|HEADER|FOOTER|UL|OL|LI|PRE|BLOCKQUOTE|TABLE|TR|H[1-6]|HR|FIGURE|FIGCAPTION|DL|DT|DD)$/.test(el.tagName) ? "block" : "inline";
+    if (!d && /^T[DH]$/.test(el.tagName)) return "cell";
+    if (!d) return /^(P|DIV|SECTION|ARTICLE|MAIN|HEADER|FOOTER|ADDRESS|HGROUP|DETAILS|SUMMARY|UL|OL|LI|PRE|BLOCKQUOTE|TABLE|TR|H[1-6]|HR|FIGURE|FIGCAPTION|DL|DT|DD)$/.test(el.tagName) ? "block" : "inline";
     return d.startsWith("inline") || d === "ruby" ? "inline" : "block";
   };
 

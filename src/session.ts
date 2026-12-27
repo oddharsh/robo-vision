@@ -4,13 +4,13 @@
 // back button or a pasted link keeps it. A same-origin link in the pane does
 // not load that page: its copy is fetched, drawn, and the address moves with
 // pushState. Only a page that serves no copy is loaded for real, still
-// carrying the param, and generates from its own DOM.
+// carrying the param, and shows its own HTML.
 //
 // That makes the address bar and the loaded document two different things,
 // and every rule below is about keeping them straight:
 //
 //   - the DOCUMENT is the page the browser loaded. Its copy is the only one
-//     generated from a live DOM; Human on it needs no load.
+//     that can fall back to its HTML or its live DOM; Human on it needs no load.
 //   - the ADDRESS is whatever the pane last showed. Human on any other address
 //     is a real load of that page.
 //   - a .md address mirrors a page when one stands behind it (/x.md and /x),
@@ -39,7 +39,7 @@ export interface PaneHistory {
 
 /** copies.ts, as the session needs it. Loaded on first use, with the view */
 export interface PaneCopies {
-  /** the loaded document's copy: its declarations, else generated from its DOM */
+  /** the loaded document's copy: its declarations, else its HTML, else its DOM */
   forDocument(): Promise<MachineCopy>;
   /** any other page's, fetched without loading it; null if it serves none */
   forUrl(url: string): Promise<MachineCopy | null>;
@@ -116,7 +116,7 @@ export function paneSession({ history, copies, mode, show }: SessionOptions): Pa
       if (t !== turn) return; // superseded by a newer navigation
       if (!copy) {
         // serves nothing we can fetch: load it for real, still in machine
-        // mode, and let that page generate from its own DOM
+        // mode, and let that page show its own HTML
         history.load(withParam(key, "machine"));
         return;
       }

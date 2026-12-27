@@ -272,7 +272,7 @@ async function runSite(browser: Awaited<ReturnType<typeof chromium.launch>>, sit
     // the data comes from toggle.shown; only the box is measured off the pane
     const pane = await page.evaluate(() => {
       type A = { step: string; url: string | null; hit: boolean; verdict?: string; busted?: boolean; reason: string; ms?: number };
-      type S = { kind: "loading" | "copy" | "error"; url: string; message?: string; copy?: { step: string; served: boolean; text: string; attempts: A[] } };
+      type S = { kind: "loading" | "copy" | "error"; url: string; message?: string; copy?: { step: string; reader: string; text: string; attempts: A[] } };
       const s = (document.querySelector("mode-toggle") as unknown as { shown: S | null }).shown;
       const p = document.querySelector("#robo-vision-pane") as HTMLElement;
       const r = p.getBoundingClientRect();
@@ -280,7 +280,7 @@ async function runSite(browser: Awaited<ReturnType<typeof chromium.launch>>, sit
         mode: document.documentElement.getAttribute("data-robo-vision-mode"),
         address: location.href,
         step: s?.copy?.step ?? null,
-        served: s?.copy?.served ?? false,
+        reader: s?.copy?.reader ?? null,
         error: s?.kind === "error" ? s.message ?? "" : null,
         attempts: (s?.copy?.attempts ?? []).map(({ step, url, hit, verdict, busted, reason, ms }) => ({ step, url, hit, verdict, busted, reason, ms })),
         text: s?.copy?.text ?? "",

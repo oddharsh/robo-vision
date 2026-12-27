@@ -5,6 +5,7 @@ import { chromium, type Browser } from "playwright-core";
 
 let browser: Browser;
 let md = "";
+let plain = "";
 
 const FIXTURE = `<!doctype html><html><head><title>fixture</title><base href="https://example.test/"></head><body><main>
 <h1>Title</h1>
@@ -38,6 +39,9 @@ beforeAll(async () => {
   await page.setContent(FIXTURE);
   await page.evaluate(js);
   md = await page.evaluate(() => (globalThis as unknown as { __gen: (d: Document) => string }).__gen(document));
+  // the same markup as a string, read from a page at another address
+  plain = await page.evaluate((html) => (globalThis as unknown as { __fromHtml: (h: string, u: string) => string }).__fromHtml(html, "https://example.test/docs/page"),
+    FIXTURE.replace('<base href="https://example.test/">', "").replace('href="/a"', 'href="a"'));
 }, 30_000);
 afterAll(() => browser?.close());
 
@@ -79,4 +83,15 @@ test("hidden, controls and script bodies never appear", () => {
   expect(md).not.toContain("Buy now");
   expect(md).not.toContain("answer key");
   expect(md).toContain("after the button");
+});
+
+test("plain HTML: links resolve against the page it came from, cells and collapsed text stay apart", () => {
+  expect(plain).toContain("1. [Story](https://example.test/docs/a)");
+  expect(plain).toMatch(/\n\nQuestion\n\nClosed answer\n/);
+});
+
+test("plain HTML: what only a style hides is kept, what only a script draws is not", () => {
+  expect(plain).toContain("gone"); // display:none, and an agent was sent it anyway
+  expect(plain).not.toContain("Shadow heading");
+  expect(plain).not.toContain("answer key");
 });
