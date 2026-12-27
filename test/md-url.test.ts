@@ -28,7 +28,7 @@ test("the resolver answers a .md URL with the file itself, and asks nothing else
   const { f, seen } = site(FILE);
   const c = await resolveMachineCopy(`${O}/docs/x.md`, { fetch: f, facts: { alternates: [], inPage: null }, generate: () => "never" });
   expect(c.step).toBe("md-url");
-  expect(c.served).toBe(true);
+  expect(c.reader).toBe("any-fetch");
   expect(seen).toEqual(["md /docs/x.md"]);
   expect((await surveyMachineCopies(`${O}/docs/x.md`, { fetch: f })).map((d) => d.step)).toEqual(["md-url"]);
 });

@@ -6,7 +6,7 @@ import { paneSession, type Mode, type PaneCopies, type Shown } from "../src/sess
 import type { MachineCopy } from "../src/source.ts";
 
 const O = "https://robo.test";
-const copy = (text: string, step: MachineCopy["step"] = "md-suffix"): MachineCopy => ({ step, served: true, url: null, contentType: "text/markdown", text, attempts: [] });
+const copy = (text: string, step: MachineCopy["step"] = "md-suffix"): MachineCopy => ({ step, reader: "guesses-url", url: null, contentType: "text/markdown", text, attempts: [] });
 
 type Fake = { copies?: Record<string, MachineCopy>; pages?: Record<string, string>; delay?: Record<string, Promise<void>> };
 

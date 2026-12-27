@@ -6,13 +6,19 @@ interface, seam, adapter, depth) follow the `/codebase-design` skill.
 **Copy**: a Markdown rendering of a page, as robo-vision shows it in the pane.
 _Avoid_: version, export.
 
-**Served**: a copy an agent would receive by asking the site. A copy is served
-or it is generated; only a served copy says what agents read.
+**Served**: Markdown an agent would receive by asking the site.
+`isPublished()` is the test.
+
+**Reader**: which agents receive a copy, named by what they have to do to get
+it: fetch the page, ask for Markdown, follow its link, or guess the address.
+
+**Plain HTML**: the page as its server sends it, no cookies and no scripts run.
+What an agent reads when nothing is served; the pane shows it converted.
 
 **Twin**: a served copy at its own URL (`/x.md` for `/x`), declared or not.
 
 **Door**: one way a page's copy can be found: in-page, link-alternate,
-negotiated, md-suffix, generated. The resolver walks them in that order. A URL
+negotiated, md-suffix, plain-html, generated. The resolver walks them in that order. A URL
 that is itself a `.md` file has one door, md-url: the file.
 _Avoid_: step (the code's type is `Step`; prose says door).
 

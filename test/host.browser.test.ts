@@ -24,7 +24,7 @@ let browser: Browser;
 
 const doc = (head = "", body = `<script type="module" src="${ENTRY}"></script>`) =>
   `<!doctype html><html><head><title>host</title>${head}</head><body>
-<main><h1>Host</h1><p>Nothing published, so Machine has to generate.</p></main>${body}</body></html>`;
+<main><h1>Host</h1><p>Nothing published, so Machine reads the HTML.</p></main>${body}</body></html>`;
 
 beforeAll(async () => {
   const built = Bun.spawnSync(["bun", "scripts/build.ts"], { cwd: ROOT });
@@ -78,7 +78,7 @@ test("a view hash the deploy removed falls back to the fixed name", async () => 
   const { page, log } = await open({ html: doc(), serve: (p, r) => (p.startsWith("/__robo-vision/chunks/") ? (r.fulfill({ status: 404 }), true) : false) });
   await docked(page);
   await machine(page);
-  expect(await page.$eval("#robo-vision-pane", (p) => (p as HTMLElement).dataset.filled)).toBe("generated");
+  expect(await page.$eval("#robo-vision-pane", (p) => (p as HTMLElement).dataset.filled)).toBe("plain-html");
   const ours = log.filter((p) => p.startsWith("/__robo-vision/"));
   expect(ours.some((p) => p.startsWith("/__robo-vision/chunks/view-"))).toBe(true); // tried the hash first
   expect(ours).toContain("/__robo-vision/robo-vision.view.js");
@@ -306,9 +306,51 @@ for (const [how, body] of [
     page.on("pageerror", (e) => errors.push(e.message));
     await docked(page);
     await machine(page);
-    expect(await page.$eval("#robo-vision-pane", (p) => (p as HTMLElement).dataset.filled)).toBe("generated");
+    expect(await page.$eval("#robo-vision-pane", (p) => (p as HTMLElement).dataset.filled)).toBe("plain-html");
     if (how.includes("options")) expect(await page.$eval(".rv-dock", (d) => d.className)).toContain("rv-dock--top-left");
     expect(errors).toEqual([]);
+    await page.context().close();
+  });
+}
+
+// ---- 6. the pane shows what an agent is sent, not what the visitor sees -------------
+
+const SPA = `<!doctype html><html><head><title>Acme</title></head><body><div id="root"><p>Loading</p></div>
+<script>document.getElementById("root").innerHTML = "<h1>Pricing</h1><p>Pro costs 40 dollars.</p>";</script>
+<script type="module" src="${ENTRY}"></script></body></html>`;
+
+const pane = (page: Page) => page.evaluate(() => {
+  const { copy } = (document.querySelector("mode-toggle") as unknown as { shown: { copy: { step: string; reader: string; text: string } } }).shown;
+  return { step: copy.step, reader: copy.reader, text: copy.text };
+});
+
+test("text a script writes is on the page and absent from the pane", async () => {
+  const cookies: (string | undefined)[] = [];
+  const { page } = await open({ html: SPA, init: `document.cookie = "session=mine"`, serve: async (path, route) => {
+    if (path === "/" && route.request().resourceType() === "fetch") cookies.push((await route.request().allHeaders()).cookie);
+    return false;
+  } });
+  await docked(page);
+  expect(await page.textContent("#root")).toContain("40 dollars");
+  await machine(page);
+  expect(await pane(page)).toEqual({ step: "plain-html", reader: "any-fetch", text: "# Acme\n\nLoading\n" });
+  expect(await page.innerText("#robo-vision-pane .mv__status")).toContain("reaches any agent that fetches this");
+  // the Markdown lookups carry the visitor's session; the plain read must not
+  expect(cookies[0]).toContain("session=mine");
+  expect(cookies.at(-1)).toBeUndefined();
+  await page.context().close();
+});
+
+for (const [csp, step] of [
+  ["require-trusted-types-for 'script'", "plain-html"],
+  ["require-trusted-types-for 'script'; trusted-types site-only", "generated"],
+] as const) {
+  test(`under "${csp}" the pane fills from ${step}`, async () => {
+    const { page } = await open({ html: doc(), serve: (path, route) =>
+      path === "/" ? (route.fulfill({ body: doc(), contentType: "text/html", headers: { "content-security-policy": csp } }), true) : false });
+    await docked(page);
+    await machine(page);
+    expect((await pane(page)).step).toBe(step);
     await page.context().close();
   });
 }

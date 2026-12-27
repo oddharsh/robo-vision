@@ -12,7 +12,7 @@
 // hands its URL back through two callbacks: hovering asks to fetch ahead,
 // clicking asks to go there. What either means is session.ts's call.
 
-import type { MachineCopy, Step } from "./source.ts";
+import type { MachineCopy, Reader, Step } from "./source.ts";
 
 export { copyFor, copyForThisPage, humanPageFor, type MachineCopy } from "./copies.ts";
 
@@ -21,8 +21,18 @@ const STEP_LABEL: Record<Step, string> = {
   "link-alternate": "declared twin (link rel=alternate)",
   "negotiated": "same URL, Accept: text/markdown",
   "md-suffix": ".md next to the page",
+  "plain-html": "the page's HTML before any script runs, converted here",
   "generated": "generated here from the live page",
   "md-url": "a Markdown file, read as itself",
+};
+
+const READER_LABEL: Record<Reader, string> = {
+  "any-fetch": "reaches any agent that fetches this",
+  "asks-markdown": "reaches agents that ask for Markdown",
+  "cache-decides": "reaches agents that ask for Markdown, when the cache lets it",
+  "follows-link": "reaches agents that follow the page's Markdown link",
+  "guesses-url": "reaches agents that guess the .md address",
+  "nobody": "not what agents receive",
 };
 
 export interface RenderOptions {
@@ -92,8 +102,7 @@ export function renderPane(copy: MachineCopy, opts: RenderOptions): DocumentFrag
   const bar = el("div", "mv__status");
   bar.append(
     el("span", "mv__cell mv__cell--grow", STEP_LABEL[copy.step]),
-    el("span", `mv__cell mv__cell--${copy.served ? "served" : "local"}`,
-      copy.served ? "served to agents" : copy.step === "in-page" ? "on the page, not negotiated" : "not what agents receive"),
+    el("span", `mv__cell mv__cell--${copy.reader === "nobody" ? "local" : "served"}`, READER_LABEL[copy.reader]),
     el("span", "mv__cell mv__cell--mono", `${copy.text.length.toLocaleString()} chars`),
   );
 

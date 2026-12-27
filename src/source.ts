@@ -11,7 +11,11 @@
 //                   with a throwaway param if a cache that ignores Accept
 //                   answered for it.
 //   md-suffix       the llms.txt convention: /foo -> /foo.md, / -> /index.html.md.
-//   generated       nothing exists, so walk the DOM we already have.
+//   plain-html      no Markdown anywhere, so an agent reads the page's HTML as
+//                   the server sent it: fetched again without cookies, and
+//                   converted without running a script.
+//   generated       that HTML could not be had either, so walk the DOM we
+//                   already have.
 //
 // A URL that is itself a .md file is the one exception: it is answered by
 // the file alone, the md-url door. Every other door would repeat it (asking
@@ -26,7 +30,20 @@
 
 import { BUST_PARAM, isMarkdownUrl } from "./params.ts";
 
-export type Step = "md-url" | "in-page" | "link-alternate" | "negotiated" | "md-suffix" | "generated";
+export type Step = "md-url" | "in-page" | "link-alternate" | "negotiated" | "md-suffix" | "plain-html" | "generated";
+
+/**
+ * Who receives a copy, named by what an agent has to do to get it. One value,
+ * because "served" alone hid the difference: a twin nobody declared was called
+ * served while an agent fetching the page got HTML.
+ */
+export type Reader =
+  | "any-fetch"      // fetches the URL, and asks for nothing special
+  | "asks-markdown"  // sends Accept: text/markdown
+  | "cache-decides"  // sends it too, and gets this only when a cache that ignores Accept lets it
+  | "follows-link"   // reads the page's rel=alternate and fetches that
+  | "guesses-url"    // tries the .md spelling with nothing pointing there
+  | "nobody";        // on the page, or made here
 
 /** what a fetched response turned out to be. A code, because check.ts decides
  *  on it; `reason` beside it is a sentence for people and free to be reworded */
@@ -54,8 +71,9 @@ export interface Attempt {
 
 export interface MachineCopy {
   step: Step;
-  /** true when this text is what an agent would actually be served */
-  served: boolean;
+  /** which agents receive this. For plain-html they receive the HTML that
+   *  `text` was converted from */
+  reader: Reader;
   url: string | null;
   contentType: string | null;
   text: string;
@@ -73,6 +91,9 @@ export interface ResolveOptions {
   fetch?: typeof fetch;
   /** facts already read off the page; the browser has them for free */
   facts?: PageFacts;
+  /** the page's HTML to Markdown, running none of its scripts. Without one (a
+   *  CLI has no parser) the plain-html door is closed */
+  convert?: (html: string, url: string) => string | Promise<string>;
   /** called only when nothing else hit */
   generate?: () => string | Promise<string>;
   /** skip steps, e.g. a CLI that has no DOM to generate from. A step skipped
@@ -176,7 +197,20 @@ export function strippedPage(mdUrl: string): string | null {
 }
 
 /** every door, cheapest and most explicit first */
-export const ORDER: Step[] = ["in-page", "link-alternate", "negotiated", "md-suffix", "generated"];
+export const ORDER: Step[] = ["in-page", "link-alternate", "negotiated", "md-suffix", "plain-html", "generated"];
+
+/**
+ * Is this copy Markdown the site publishes? A different question from who
+ * reads it: every agent receives a page's plain HTML, and that is no sign the
+ * site has a Markdown copy to offer.
+ */
+export function isPublished(copy: MachineCopy): boolean {
+  switch (copy.step) {
+    case "md-url": case "link-alternate": case "negotiated": case "md-suffix": return true;
+    case "in-page": case "plain-html": case "generated": return false;
+    default: { const _exhaustive: never = copy.step; return _exhaustive; }
+  }
+}
 
 /** what one door answered: its copy, if it had one, and the requests it took */
 export interface Door {
@@ -194,15 +228,16 @@ async function* walk(pageUrl: string, opts: ResolveOptions): AsyncGenerator<Door
   const why = new Map<Step, string | null>();
   for (const s of opts.skip ?? []) typeof s === "string" ? why.set(s, null) : why.set(s.step, s.reason);
   // nothing on a non-http page can be fetched; go straight to what the page has
-  if (!/^https?:$/.test(new URL(pageUrl).protocol)) for (const s of ["link-alternate", "negotiated", "md-suffix"] as Step[]) why.set(s, null);
+  if (!/^https?:$/.test(new URL(pageUrl).protocol)) for (const s of ["link-alternate", "negotiated", "md-suffix", "plain-html"] as Step[]) why.set(s, null);
 
   // no generator handed in (a CLI has no DOM): there is no such door to open
   if (!opts.generate) why.set("generated", null);
+  if (!opts.convert) why.set("plain-html", null);
 
   const now = () => globalThis.performance?.now() ?? Date.now();
   // `url` is what goes on the wire; `shown` is what the pane and the result
   // report, so a cache-busting param never leaks into a link someone copies
-  const tryFetch = async (attempts: Attempt[], step: Step, url: string, init: RequestInit, shown = url, note = ""): Promise<{ copy: MachineCopy | null; status: number | null; varies: boolean }> => {
+  const tryFetch = async (attempts: Attempt[], step: Step, reader: Reader, url: string, init: RequestInit, shown = url, note = ""): Promise<{ copy: MachineCopy | null; status: number | null; varies: boolean }> => {
     const t0 = now();
     let res: Response;
     let body: string;
@@ -217,7 +252,7 @@ async function* walk(pageUrl: string, opts: ResolveOptions): AsyncGenerator<Door
     const contentType = res.headers.get("content-type");
     const varies = /(?:^|,)\s*(?:accept|\*)\s*(?:,|$)/i.test(res.headers.get("vary") ?? "");
     attempts.push({ step, url: shown, hit: !reject, verdict: reject?.verdict ?? "markdown", reason: reject?.reason ?? `${contentType}, ${body.length} chars`, ms: Math.round(now() - t0), ...(note && { note, busted: true }), status: res.status, contentType, varies });
-    return { copy: reject ? null : { step, served: true, url: shown, contentType, text: body, attempts }, status: res.status, varies };
+    return { copy: reject ? null : { step, reader, url: shown, contentType, text: body, attempts }, status: res.status, varies };
   };
 
   // the browser's HTTP cache keys on URL and honours Vary only when the server
@@ -233,12 +268,12 @@ async function* walk(pageUrl: string, opts: ResolveOptions): AsyncGenerator<Door
 
   const open: Record<Step, (attempts: Attempt[]) => Promise<MachineCopy | null>> = {
     "md-url": async (attempts) => {
-      const { copy } = await tryFetch(attempts, "md-url", pageUrl, md("text/markdown, text/plain;q=0.5"));
+      const { copy } = await tryFetch(attempts, "md-url", "any-fetch", pageUrl, md("text/markdown, text/plain;q=0.5"));
       return copy;
     },
 
     "in-page": async (attempts) => {
-      if (facts?.inPage?.trim()) return { step: "in-page", served: false, url: null, contentType: null, text: facts.inPage, attempts };
+      if (facts?.inPage?.trim()) return { step: "in-page", reader: "nobody", url: null, contentType: null, text: facts.inPage, attempts };
       attempts.push({ step: "in-page", url: null, hit: false, reason: facts ? "no machine region" : "no page facts" });
       return null;
     },
@@ -247,7 +282,7 @@ async function* walk(pageUrl: string, opts: ResolveOptions): AsyncGenerator<Door
       const alts = (facts?.alternates ?? []).map((h) => new URL(h, pageUrl).href);
       if (!alts.length) attempts.push({ step: "link-alternate", url: null, hit: false, reason: facts ? "none declared" : "no page facts" });
       for (const href of alts) {
-        const { copy } = await tryFetch(attempts, "link-alternate", href, md("text/markdown, text/plain;q=0.5"));
+        const { copy } = await tryFetch(attempts, "link-alternate", "follows-link", href, md("text/markdown, text/plain;q=0.5"));
         if (copy) return copy;
       }
       return null;
@@ -270,13 +305,13 @@ async function* walk(pageUrl: string, opts: ResolveOptions): AsyncGenerator<Door
       // with a JSON-LD block the origin had since dropped.
       const plain = new URL(pageUrl);
       plain.hash = "";
-      const first = await tryFetch(attempts, "negotiated", plain.href, md("text/markdown"), pageUrl);
+      const first = await tryFetch(attempts, "negotiated", "asks-markdown", plain.href, md("text/markdown"), pageUrl);
       if (first.copy) return first.copy;
       const suspectCache = first.status !== null && first.status < 400 && !first.varies;
       if (opts.cacheBust !== false && suspectCache) {
         const wire = new URL(plain);
         wire.searchParams.set(BUST_PARAM, Math.random().toString(36).slice(2, 10));
-        const busted = await tryFetch(attempts, "negotiated", wire.href, md("text/markdown"), pageUrl,
+        const busted = await tryFetch(attempts, "negotiated", "cache-decides", wire.href, md("text/markdown"), pageUrl,
           "cache-busted: the plain answer was not Markdown and the response does not vary on Accept");
         if (busted.copy) return busted.copy;
       }
@@ -285,17 +320,49 @@ async function* walk(pageUrl: string, opts: ResolveOptions): AsyncGenerator<Door
 
     "md-suffix": async (attempts) => {
       for (const url of suffixCandidates(pageUrl)) {
-        const { copy } = await tryFetch(attempts, "md-suffix", url, md("text/markdown, text/plain;q=0.5"));
+        const { copy } = await tryFetch(attempts, "md-suffix", "guesses-url", url, md("text/markdown, text/plain;q=0.5"));
         if (copy) return copy;
       }
       return null;
+    },
+
+    "plain-html": async (attempts) => {
+      // the request an agent makes when it asks for nothing special. No
+      // cookies: a signed-in visitor's page is not what an agent is sent
+      const t0 = now();
+      const url = new URL(pageUrl);
+      url.hash = "";
+      const miss = (reason: string, more: Partial<Attempt> = {}) => {
+        attempts.push({ step: "plain-html", url: pageUrl, hit: false, reason, ms: Math.round(now() - t0), ...more });
+        return null;
+      };
+      let res: Response;
+      let html: string;
+      try {
+        res = await f(url.href, { headers: { ...opts.headers, accept: "*/*" }, credentials: "omit", cache: "no-store", redirect: "follow" });
+        html = await res.text();
+      } catch (e) {
+        return miss(`fetch failed: ${(e as Error).message}`, { verdict: "fetch-failed" });
+      }
+      const contentType = res.headers.get("content-type");
+      const answer = { status: res.status, contentType };
+      if (!res.ok) return miss(`HTTP ${res.status}`, answer);
+      if (!/^(?:text\/html|application\/xhtml\+xml)$/.test(mediaType(contentType))) return miss(`answered ${mediaType(contentType) || "no content-type"}`, answer);
+      let text: string;
+      try {
+        text = await opts.convert!(html, res.url || url.href);
+      } catch (e) {
+        return miss(`could not convert: ${(e as Error).message}`, answer);
+      }
+      attempts.push({ step: "plain-html", url: pageUrl, hit: true, reason: `${contentType}, ${html.length} chars; ${text.length} once converted`, ms: Math.round(now() - t0), ...answer });
+      return { step: "plain-html", reader: "any-fetch", url: pageUrl, contentType, text, attempts };
     },
 
     "generated": async (attempts) => {
       const t0 = now();
       const text = await opts.generate!();
       attempts.push({ step: "generated", url: null, hit: true, reason: `${text.length} chars from the live DOM`, ms: Math.round(now() - t0) });
-      return { step: "generated", served: false, url: null, contentType: null, text, attempts };
+      return { step: "generated", reader: "nobody", url: null, contentType: null, text, attempts };
     },
   };
 

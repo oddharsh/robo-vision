@@ -3,7 +3,8 @@
 // Two ways in, and nothing here touches the pane:
 //
 //   copyForThisPage()  the document the browser actually loaded: the page's own
-//                      declarations and, last, generation from its live DOM
+//                      declarations, then its HTML as an agent is sent it,
+//                      and last, generation from its live DOM
 //   copyFor(url)       any other same-origin page, fetched WITHOUT loading it:
 //                      only the steps a request can answer (negotiation, the
 //                      .md suffix). null means that page serves nothing, and
@@ -23,7 +24,7 @@
 import { resolveMachineCopy, strippedPage, mediaType, type MachineCopy } from "./source.ts";
 import { factsFromDocument } from "./facts-dom.ts";
 import { originMemory, resolveRemembered } from "./memory.ts";
-import { generateMarkdown } from "./generate.ts";
+import { generateMarkdown, markdownFromHtml } from "./generate.ts";
 import { keyOf as pageKey, isMarkdownUrl } from "./params.ts";
 
 export type { MachineCopy };
@@ -44,6 +45,7 @@ export function copyForThisPage(page: string, opts: { exclude?: string[] } = {})
   if (hit) return hit as Promise<MachineCopy>;
   const p = resolveRemembered(key, memory, {
     facts: factsFromDocument(document),
+    convert: (html, url) => markdownFromHtml(html, url, { exclude: opts.exclude }),
     generate: () => generateMarkdown(document, { exclude: opts.exclude }),
   });
   cache.set(key, p);

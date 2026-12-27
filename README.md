@@ -5,7 +5,7 @@ served, and generates one only when a site publishes nothing.
 
 ```
 src/source.ts       find an existing machine copy; the judgement is rejectReason()
-src/generate.ts     last resort: live DOM to Markdown
+src/generate.ts     HTML to Markdown: the page as sent, or as a last resort its live DOM
 src/mode.ts         headless state: html[data-robo-vision-mode], storage, ?robo-vision=
 src/mode-toggle.ts  <mode-toggle>, semantics only
 src/session.ts      which page the pane is on: links, Human, Back, the .md rule
@@ -110,14 +110,14 @@ To know what the pane shows, read the toggle rather than the pane:
 ```js
 document.addEventListener("robo-vision:shown", (e) => {
   // e.detail: { kind: "loading" | "copy" | "error", url, copy?, message? }
-  if (e.detail.kind === "copy") analytics.track("machine-view", { door: e.detail.copy.step, served: e.detail.copy.served });
+  if (e.detail.kind === "copy") analytics.track("machine-view", { door: e.detail.copy.step, reader: e.detail.copy.reader });
 });
 document.querySelector("mode-toggle").shown; // the same value, now
 ```
 
 The event bubbles from the toggle, so a drop-in site hears it on `document`.
-`copy` carries the text, the door that found it, whether agents are served
-it, and each attempt with a verdict code. The pane's markup is for styling:
+`copy` carries the text, the door that found it, which agents receive it
+(`reader`), and each attempt with a verdict code. The pane's markup is for styling:
 its classes and `data-filled` / `data-url` are stable hooks for CSS, and its
 wording can change in any release.
 
@@ -255,8 +255,8 @@ and without the script tag:
 |---|---|
 | every page view | 1 request, 10,115 B (4.0 KB gzip), mounted after load on idle; +0 to 2 ms script, +1 to 14 ms main thread, CLS unchanged, load and LCP within noise; **no requests to the site** |
 | first hover or focus | 2 requests, the view code, 13.2 KB (5.9 KB gzip) |
-| clicking Machine | 1 to 4 requests to the site, median 267 ms to a served copy; generation itself 2 ms median, 15 ms worst (Wikipedia) |
-| a section serving nothing | its first page pays the lookups; the rest of it, for the session, none |
+| clicking Machine | 1 to 5 requests to the site, median 267 ms to a served copy; generation itself 2 ms median, 15 ms worst (Wikipedia) |
+| a section serving nothing | its first page pays the lookups; the rest of it, for the session, one a page |
 | each link followed in the pane | ~1 request, ~9 KB, against 1.3 to 8.3 MB for a normal load |
 
 Main-thread cost is style recalculation, which adding any stylesheet causes
@@ -286,9 +286,30 @@ In all three, the copy the toggle shows and the copy an agent receives are
 different things. Parallel is the only one serving agents Markdown, and its
 toggle doesn't show that Markdown.
 
+## Who receives it
+
+The status bar names what an agent has to do to get the copy in the pane, from
+`copy.reader`:
+
+| reader | the agent |
+|---|---|
+| `any-fetch` | fetches the URL and asks for nothing special |
+| `asks-markdown` | sends `Accept: text/markdown` |
+| `cache-decides` | sends it too, and gets this only when a cache that ignores `Accept` lets it |
+| `follows-link` | reads the page's `rel=alternate` and fetches that |
+| `guesses-url` | tries the `.md` spelling with nothing pointing there |
+| `nobody` | cannot get it: it is on the page, or was made in the browser |
+
+A site that publishes no Markdown still sends agents something: its HTML. So
+the pane fetches the page again without cookies, runs none of its scripts, and
+shows that HTML converted to Markdown (the `plain-html` door). On a page a
+script draws, that is close to nothing, and the short copy is the finding.
+`isPublished(copy)` answers the other question, whether the site has Markdown
+of its own to offer.
+
 ## Resolution order
 
-in-page, link-alternate, negotiated, md-suffix, generated. A URL that is itself a `.md` file is
+in-page, link-alternate, negotiated, md-suffix, plain-html, generated. A URL that is itself a `.md` file is
 answered by the file alone (`md-url`), in one request. A fetched step hits
 on the response BODY and TYPE, never the status: both traps answer 200 (a
 URL-keyed cache returning the page's HTML, a SPA shell answering `/x.md`).
@@ -329,7 +350,8 @@ Fixing those surfaced three more on the second run, each now a browser test:
 closed `<details>`), which is now kept rather than dropped.
 
 Where the 34 got their copy: 12 served Markdown (declared, negotiated or
-`.md`), 1 an in-page region, 21 generated. Webflow's negotiation was flaky
+`.md`), 1 an in-page region, 21 generated (this run predates the
+`plain-html` door). Webflow's negotiation was flaky
 because it omits `Vary: Accept`, so its edge cache hands back whichever
 representation it stored last. The cache-buster below fixed it.
 
@@ -356,7 +378,7 @@ hovered link asks it to fetch ahead, a click asks it to go there, and Human and
 Back ask it which page to land on. It reaches the browser only through three
 adapters (history, copies, the mode attribute), so its rules run in `bun test`
 against a recorder. A page that serves no copy is loaded for real, still
-carrying the param, and generates from its own DOM. Back and forward re-render from the cache; on
+carrying the param, and shows its own HTML as sent. Back and forward re-render from the cache; on
 Parallel, Cloudflare's docs and react.dev, Back caused no reload.
 
 Some sites link one Markdown file to another (Stripe's copies point at
@@ -372,17 +394,22 @@ file still shows it as raw text, since there is no page to fall back to.
 
 ## Known costs
 
-- a site with nothing published costs up to 3 requests before generating
-  (negotiate + two suffix spellings on `/`), and each 404 logs as a console error
-- the generated copy is the page after JavaScript; the status bar says it is
-  not what agents receive
+- a site with nothing published costs up to 4 Markdown lookups (negotiate,
+  its cache-busted retry, two suffix spellings on `/`), then one request for its
+  HTML; each 404 logs as a console error
+- the plain-html copy is our conversion. An agent is sent the HTML, and its own
+  tool may keep or drop other parts; text only CSS hides is kept here, and a
+  server that answers by User-Agent or address can send an agent something else
+- a page whose HTML cannot be read again (a login, or a CSP whose
+  `trusted-types` list leaves out `robo-vision`) is generated from the live DOM,
+  which is the page after JavaScript; the status bar says agents do not receive it
 - `opacity: 0` counts as visible, so hover-swap images appear twice (allbirds);
   treating it as hidden would drop every fade-in-on-scroll section instead
 - closed shadow roots are invisible to any script, so their content is lost
 - the machine view needs the network on first toggle
 - on a section of a site that serves no Markdown, the first page pays for the
   lookups (a negotiation and up to two `.md` spellings, each a 404); the rest
-  of that section, for the session, generates without asking
+  of that section, for the session, costs one request a page, for its HTML
 - in-pane navigation fires a site's own history listeners: Cloudflare's docs
   and Parallel sent their analytics beacons, which count it as a page view
 - open call: in-page ranks above a served twin, so an author's hand-written

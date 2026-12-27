@@ -20,7 +20,7 @@
 // capped, since a process can visit origins without end and a sitemap list
 // alone can run to megabytes. Nothing here touches a DOM.
 
-import { resolveMachineCopy, suffixCandidates, failedStatus, ORDER, type Attempt, type MachineCopy, type ResolveOptions, type Step } from "./source.ts";
+import { resolveMachineCopy, suffixCandidates, failedStatus, isPublished, ORDER, type Attempt, type MachineCopy, type ResolveOptions, type Step } from "./source.ts";
 import { keyOf } from "./params.ts";
 
 /** string keys to string values; null deletes. sessionStorage fits, so does a Map */
@@ -164,7 +164,8 @@ export function originMemory(store: Store = mapStore(), { scope, ttl = 3_600_000
 //     in whatever slots the caller's own order gives them
 //   - in a section marked quiet they are not asked at all, and the first is
 //     recorded as skipped, with the reason
-//   - a served copy, by any door, clears the mark: the section serves Markdown
+//   - published Markdown, by any door, clears the mark. A page's plain HTML
+//     reaches every agent and still clears nothing
 //   - a result marks the section quiet only if the guessed doors were asked,
 //     every answer arrived, and none hit. A page that skipped them, or stopped
 //     at an in-page region before reaching them, proves nothing either way;
@@ -204,7 +205,7 @@ export async function resolveRemembered(url: string, memory: OriginMemory | null
   try {
     const copy = await resolveMachineCopy(url, { ...opts, order, skip });
     memory.learn(url, copy);
-    if (copy.served) memory.noteNothing(url, false);
+    if (isPublished(copy)) memory.noteNothing(url, false);
     else if (guessed(copy.attempts).asked) memory.noteNothing(url, true);
     return copy;
   } catch (e) {
